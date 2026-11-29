@@ -3115,6 +3115,29 @@ fn schedule_sms_db_maintenance(app: &AppState, deleted: usize) {
 }
 
 /// POST /api/sms/send
+/// One canonical form for Chinese mobile numbers everywhere in the UI:
+/// 156… , 86156…, 0086… and +86… all become +86156….
+fn normalize_phone_number(raw: &str) -> String {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    let trimmed = raw.trim();
+    if let Some(rest) = digits.strip_prefix("0086") {
+        return format!("+86{rest}");
+    }
+    if digits.len() == 11 && digits.starts_with('1') {
+        return format!("+86{digits}");
+    }
+    if digits.len() == 13 && digits.starts_with("86") {
+        return format!("+{digits}");
+    }
+    if trimmed.starts_with('+') && digits.len() > 2 {
+        return format!("+{digits}");
+    }
+    if digits.is_empty() {
+        return trimmed.to_string();
+    }
+    format!("+{digits}")
+}
+
 /// Records an SMS received over IMS by the VoLTE bridge. The bridge owns the
 /// IMS leg (ModemManager cannot see those messages), so it POSTs them here to
 /// keep one inbox in the SimAdmin UI.
@@ -3124,6 +3147,7 @@ pub async fn ingest_sms_handler(
 ) -> impl IntoResponse {
     // The bridge mirrors both directions: IMS-received texts arrive as
     // "incoming" and texts it sent for the softphone as "outgoing".
+    let phone_number = normalize_phone_number(&payload.phone_number);
     let direction = match payload.direction.as_deref() {
         Some("outgoing") => "outgoing",
         _ => "incoming",
@@ -3132,7 +3156,7 @@ pub async fn ingest_sms_handler(
     let result = match payload.timestamp.as_deref() {
         Some(ts) => db.insert_sms_at(
             direction,
-            &payload.phone_number,
+            &phone_number,
             &payload.content,
             ts,
             status,
@@ -3140,7 +3164,7 @@ pub async fn ingest_sms_handler(
         ),
         None => db.insert_sms(
             direction,
-            &payload.phone_number,
+            &phone_number,
             &payload.content,
             status,
             None,
@@ -3168,12 +3192,13 @@ pub async fn send_sms_handler(
     State(db): State<Arc<Database>>,
     Json(payload): Json<SendSmsRequest>,
 ) -> impl IntoResponse {
-    match send_sms(&conn, &payload.phone_number, &payload.content).await {
+    let phone_number = normalize_phone_number(&payload.phone_number);
+    match send_sms(&conn, &phone_number, &payload.content).await {
         Ok(path) => {
             // 存入数据库
             let _ = db.insert_sms(
                 "outgoing",
-                &payload.phone_number,
+                &phone_number,
                 &payload.content,
                 "sent",
                 None,
