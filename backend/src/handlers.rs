@@ -4034,11 +4034,19 @@ pub fn spawn_system_stats_sampler(_dbus_conn: Arc<Connection>) {
 
 /// GET /api/stats
 pub async fn get_system_stats(State(_dbus_conn): State<Arc<Connection>>) -> impl IntoResponse {
-    match system_runtime().system_stats().await {
-        Ok(data) => (
-            StatusCode::OK,
-            Json(ApiResponse::success_with_message("Success", data)),
-        ),
+    match system_runtime().stats().await {
+        Ok(mut data) => {
+            // Base SystemRuntime only knows sysfs thermal zones; this board has
+            // none. Fill the gap with the EC20's own temperature (read via
+            // ModemManager's debug Command interface).
+            if data.temperature.is_empty() {
+                data.temperature = read_temperature_sensors();
+            }
+            (
+                StatusCode::OK,
+                Json(ApiResponse::success_with_message("Success", data)),
+            )
+        }
         Err(error) => (
             StatusCode::OK,
             Json(ApiResponse::<SystemStatsResponse>::error(format!(
