@@ -3220,7 +3220,7 @@ async fn send_mm_at_command(proxy: &Proxy<'_>, cmd: &str) -> Option<String> {
     proxy.call("Command", &(cmd, 3u32)).await.ok()
 }
 
-static LAST_SIGNAL_POKE_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_SIGNAL_POKE_SECS: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(0);
 
 pub fn poke_signal_quality_if_needed() {
     let now = std::time::SystemTime::now()

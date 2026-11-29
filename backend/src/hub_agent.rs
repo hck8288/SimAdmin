@@ -1,7 +1,8 @@
+use portable_atomic::AtomicU64;
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU16, Ordering},
         Arc, Mutex, OnceLock,
     },
     time::Duration,
