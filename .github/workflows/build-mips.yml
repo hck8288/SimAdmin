@@ -1,0 +1,107 @@
+name: Build SimAdmin backend (mips BE musl)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["gl-mifi"]
+
+env:
+  CROSS: /opt/musl-mips-cross
+
+jobs:
+  build-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang libclang-dev cmake ninja-build \
+            autoconf automake libtool autotools-dev gperf bison flex m4 texinfo gawk patch \
+            libgmp-dev libmpc-dev libmpfr-dev \
+            wget xz-utils bzip2 file python3 perl git
+
+      - name: Restore cached musl cross toolchain
+        id: tc-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CROSS }}
+          key: simadmin-musl-cross-soft-1.2.4-v1
+
+      - name: Build mips-linux-musl toolchain (soft-float, 24Kc has no FPU)
+        if: steps.tc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          git clone --depth=1 https://github.com/richfelker/musl-cross-make /tmp/mcm
+          cd /tmp/mcm
+          printf 'TARGET = mips-linux-musl\nOUTPUT = %s\nMUSL_VER = 1.2.4\nGCC_CONFIG = --with-float=soft\n' "$CROSS" > config.mak
+          make -j"$(nproc)" install
+          "$CROSS/bin/mips-linux-musl-gcc" --version
+
+      - name: Save musl toolchain cache
+        if: steps.tc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CROSS }}
+          key: simadmin-musl-cross-soft-1.2.4-v1
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+
+      - name: Build SimAdmin backend for mips
+        env:
+          CC: ${{ env.CROSS }}/bin/mips-linux-musl-gcc
+          CXX: ${{ env.CROSS }}/bin/mips-linux-musl-g++
+          AR: ${{ env.CROSS }}/bin/mips-linux-musl-ar
+          RANLIB: ${{ env.CROSS }}/bin/mips-linux-musl-ranlib
+          CC_mips_unknown_linux_musl: ${{ env.CROSS }}/bin/mips-linux-musl-gcc
+          CXX_mips_unknown_linux_musl: ${{ env.CROSS }}/bin/mips-linux-musl-g++
+          AR_mips_unknown_linux_musl: ${{ env.CROSS }}/bin/mips-linux-musl-ar
+          CARGO_TARGET_MIPS_UNKNOWN_LINUX_MUSL_LINKER: ${{ env.CROSS }}/bin/mips-linux-musl-gcc
+          RUSTFLAGS: "-C target-feature=+crt-static -C relocation-model=static -C link-self-contained=no -C link-arg=-L${{ env.CROSS }}/mips-linux-musl/lib -C link-arg=-lgcc"
+        run: |
+          set -eux
+          cargo build --release -p simadmin \
+            --target mips-unknown-linux-musl \
+            -Z build-std=std,panic_abort
+          BIN="target/mips-unknown-linux-musl/release/simadmin"
+          test -f "$BIN"
+          "$CROSS/bin/mips-linux-musl-readelf" -A "$BIN" | grep -i "FP ABI" || true
+          FCOUNT=$("$CROSS/bin/mips-linux-musl-objdump" -d "$BIN" | grep -cE "\b(lwc1|swc1|mtc1|mfc1|ldc1|sdc1|add\.s|add\.d|sub\.s|mul\.s|div\.s)\b" || true)
+          echo "FPU instruction lines: $FCOUNT"
+          if [ "$FCOUNT" -gt 0 ]; then
+            echo "binary contains FPU instructions but the target CPU has no FPU" >&2
+            exit 1
+          fi
+          "$CROSS/bin/mips-linux-musl-strip" "$BIN" || true
+          file "$BIN"
+          ls -lh "$BIN"
+
+      - name: Smoke-run the backend under qemu
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          qemu-mips-static target/mips-unknown-linux-musl/release/simadmin --help | head -30
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simadmin-mips
+          path: target/mips-unknown-linux-musl/release/simadmin
+          if-no-files-found: error
+
+      - name: Publish release asset
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: simadmin-mips-${{ github.run_number }}
+          name: simadmin mips build ${{ github.run_number }}
+          files: target/mips-unknown-linux-musl/release/simadmin
+          fail_on_unmatched_files: true
