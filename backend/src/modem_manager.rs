@@ -2067,6 +2067,7 @@ fn is_get_cellinfo_unsupported(err: &zbus::Error) -> bool {
     ((msg.contains("UnknownMethod") || msg.contains("No such method"))
         && msg.contains("GetCellInfo"))
         || msg.contains("org.freedesktop.ModemManager1.Error.Core.Unsupported")
+        || msg.contains("modem has no extended signal capabilities")
         || (msg.contains("Cannot get cell info") && msg.contains("operation not supported"))
 }
 
@@ -3591,12 +3592,12 @@ async fn get_cells_data_mmcli_fallback(
     conn: &Connection,
     modem_path: &str,
 ) -> zbus::Result<CellsResponse> {
-    let location_output = read_mmcli_location_output()
-        .await
-        .map_err(zbus::fdo::Error::Failed)?;
-    let signal_output = read_mmcli_signal_output()
-        .await
-        .map_err(zbus::fdo::Error::Failed)?;
+    // OpenWrt/EC20 exposes no extended signal capabilities, and there is no
+    // `mmcli --signal-get`/location support here. Fall back to an empty (but
+    // successful) response so the cells page shows "--" instead of a hard
+    // D-Bus error; basic signal quality is served by /api/signal.
+    let location_output = read_mmcli_location_output().await.unwrap_or_default();
+    let signal_output = read_mmcli_signal_output().await.unwrap_or_default();
 
     let location = parse_mmcli_location_output(&location_output);
     let (signal_section, signal) = parse_mmcli_signal_output(&signal_output);
