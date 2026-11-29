@@ -50,6 +50,21 @@ jobs:
           path: ${{ env.CROSS }}
           key: simadmin-musl-cross-soft-1.2.4-v1
 
+      - name: Provide libunwind for Rust musl
+        # rustc links -lunwind for the musl target; musl-cross ships the same
+        # unwinder symbols in libgcc_eh.a. Link them in under that name.
+        run: |
+          set -eux
+          SYS="$CROSS/mips-linux-musl"
+          EH=$(find "$CROSS" -name 'libgcc_eh.a' | head -n1 || true)
+          [ -n "$EH" ] || EH=$(find "$CROSS" -name 'libunwind.a' | head -n1 || true)
+          if [ -n "$EH" ]; then
+            ln -sf "$EH" "$SYS/lib/libunwind.a"
+          else
+            "$CROSS/bin/mips-linux-musl-ar" rcs "$SYS/lib/libunwind.a"
+          fi
+          ls -l "$SYS/lib/libunwind.a"
+
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: rust-src
