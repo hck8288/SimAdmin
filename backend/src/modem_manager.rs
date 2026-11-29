@@ -1643,6 +1643,15 @@ async fn direct_at_smsc_fallback(conn: &Connection) -> String {
 /// 优先使用 ModemManager Modem.Command D-Bus 接口（需要 debug 模式），
 /// 直接串口作为 fallback。
 async fn direct_at_ef_smsp_fallback(conn: &Connection) -> String {
+    // OpenWrt/GL-MiFi: ModemManager owns the only free AT port, so both the
+    // debug Modem.Command path and the direct-serial fallback are expected to
+    // fail. The SMSC is already provided by the SIM/cache, so skip the probe
+    // rather than logging two warnings on every modem scan.
+    if std::env::var("SIMADMIN_SKIP_EF_SMSP").is_ok() {
+        info!("EF_SMSP probe skipped (SIMADMIN_SKIP_EF_SMSP)");
+        return String::new();
+    }
+
     let modem_path = match find_modem_path(conn).await {
         Ok(path) => path,
         Err(err) => {
