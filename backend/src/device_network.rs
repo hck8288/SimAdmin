@@ -1053,6 +1053,9 @@ fn beijing_time_string() -> String {
 // stable administrative interface already present with NetworkManager.
 
 pub async fn wlan_status() -> Result<WlanStatusResponse, String> {
+    if run_nmcli(&["general", "status"]).await.is_err() {
+        return iwinfo_status().await;
+    }
     let radio = run_nmcli(&["-t", "-f", "WIFI,WIFI-HW", "general", "status"]).await?;
     let fields = split_nmcli_fields(radio.lines().next().unwrap_or_default());
     let enabled = fields.first().map(|v| v == "enabled").unwrap_or(false);
@@ -1128,12 +1131,110 @@ pub async fn wlan_status() -> Result<WlanStatusResponse, String> {
     })
 }
 
+/// The first wireless interface reported by `iwinfo` (OpenWrt has no
+/// NetworkManager; `iwinfo` is the native way to describe its radios).
+fn iwinfo_device() -> Option<String> {
+    let output = std::process::Command::new("iwinfo").output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .next()
+        .and_then(|line| line.split_whitespace().next())
+        .map(str::to_string)
+}
+
+async fn iwinfo_status() -> Result<WlanStatusResponse, String> {
+    let Some(device) = iwinfo_device() else {
+        return Ok(WlanStatusResponse::default());
+    };
+    let output = std::process::Command::new("iwinfo")
+        .args([&device, "info"])
+        .output()
+        .map_err(|e| format!("iwinfo info: {e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut ssid = None;
+    let mut mode = None;
+    let mut encryption = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("ESSID:") {
+            ssid = Some(value.trim().trim_matches('"').to_string());
+        } else if let Some(value) = line.strip_prefix("Mode:") {
+            mode = Some(value.trim().to_string());
+        } else if let Some(value) = line.strip_prefix("Encryption:") {
+            encryption = Some(value.trim().to_string());
+        }
+    }
+    let _ = encryption;
+    Ok(WlanStatusResponse {
+        available: true,
+        enabled: true,
+        hardware_enabled: true,
+        interface_name: Some(device),
+        connected: mode.as_deref() != Some("Master"),
+        ssid,
+        connection_id: None,
+        ipv4_addresses: Vec::new(),
+        ipv4_gateway: None,
+        ipv6_addresses: Vec::new(),
+    })
+}
+
+fn iwinfo_signal_to_percent(raw: &str) -> u8 {
+    let dbm: i32 = raw
+        .split_whitespace()
+        .find_map(|token| token.parse().ok())
+        .unwrap_or(-100);
+    (2 * (dbm + 100)).clamp(0, 100) as u8
+}
+
+async fn iwinfo_scan() -> Result<WlanScanResponse, String> {
+    let Some(device) = iwinfo_device() else {
+        return Ok(WlanScanResponse::default());
+    };
+    let output = std::process::Command::new("iwinfo")
+        .args([&device, "scan"])
+        .output()
+        .map_err(|e| format!("iwinfo scan: {e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut networks = Vec::new();
+    let mut current: Option<WlanNetwork> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Cell ") {
+            if let Some(network) = current.take() {
+                networks.push(network);
+            }
+            current = Some(WlanNetwork::default());
+        }
+        let Some(network) = current.as_mut() else {
+            continue;
+        };
+        if let Some(value) = trimmed.strip_prefix("ESSID:") {
+            network.ssid = value.trim().trim_matches('"').to_string();
+        } else if let Some(value) = trimmed.strip_prefix("Address:") {
+            network.bssid = value.trim().to_string();
+        } else if let Some(value) = trimmed.strip_prefix("Signal:") {
+            network.signal = iwinfo_signal_to_percent(value);
+        } else if let Some(value) = trimmed.strip_prefix("Encryption:") {
+            network.security = value.trim().to_string();
+            network.secure = !network.security.eq_ignore_ascii_case("none");
+        }
+    }
+    if let Some(network) = current.take() {
+        networks.push(network);
+    }
+    Ok(WlanScanResponse { networks })
+}
+
 pub async fn wlan_set_enabled(req: WlanEnabledRequest) -> Result<WlanStatusResponse, String> {
     run_nmcli(&["radio", "wifi", if req.enabled { "on" } else { "off" }]).await?;
     wlan_status().await
 }
 
 pub async fn wlan_scan() -> Result<WlanScanResponse, String> {
+    if run_nmcli(&["general", "status"]).await.is_err() {
+        return iwinfo_scan().await;
+    }
     let output = run_nmcli(&[
         "-t",
         "-f",
@@ -1169,6 +1270,9 @@ pub async fn wlan_scan() -> Result<WlanScanResponse, String> {
 }
 
 pub async fn wlan_profiles() -> Result<WlanProfilesResponse, String> {
+    if run_nmcli(&["general", "status"]).await.is_err() {
+        return Ok(WlanProfilesResponse::default());
+    }
     let output = run_nmcli(&[
         "-t",
         "-f",
