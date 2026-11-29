@@ -812,6 +812,8 @@ pub struct IngestSmsRequest {
     pub content: String,
     #[serde(default)]
     pub timestamp: Option<String>,
+    #[serde(default)]
+    pub direction: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

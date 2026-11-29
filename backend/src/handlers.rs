@@ -3122,20 +3122,27 @@ pub async fn ingest_sms_handler(
     State(db): State<Arc<Database>>,
     Json(payload): Json<crate::models::IngestSmsRequest>,
 ) -> impl IntoResponse {
+    // The bridge mirrors both directions: IMS-received texts arrive as
+    // "incoming" and texts it sent for the softphone as "outgoing".
+    let direction = match payload.direction.as_deref() {
+        Some("outgoing") => "outgoing",
+        _ => "incoming",
+    };
+    let status = if direction == "outgoing" { "sent" } else { "received" };
     let result = match payload.timestamp.as_deref() {
         Some(ts) => db.insert_sms_at(
-            "incoming",
+            direction,
             &payload.phone_number,
             &payload.content,
             ts,
-            "received",
+            status,
             None,
         ),
         None => db.insert_sms(
-            "incoming",
+            direction,
             &payload.phone_number,
             &payload.content,
-            "received",
+            status,
             None,
         ),
     };
