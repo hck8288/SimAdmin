@@ -3990,6 +3990,34 @@ pub(crate) fn read_temperature_sensors() -> Vec<ThermalZone> {
         }
     }
 
+    // OpenWrt/ath79 has no thermal zones or hwmon sensors. The EC20 itself
+    // reports three temperatures over AT+QTEMP; ModemManager can relay the
+    // command when started with --debug (which this deployment does).
+    if sensors.is_empty() {
+        if let Ok(output) = std::process::Command::new("mmcli")
+            .args(["-m", "any", "--command=AT+QTEMP"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(values) = text
+                .split("+QTEMP:")
+                .nth(1)
+                .map(|rest| rest.lines().next().unwrap_or_default())
+            {
+                for (index, raw) in values.split(',').enumerate() {
+                    if let Ok(temperature) = raw.trim().parse::<f64>() {
+                        sensors.push(ThermalZone {
+                            zone: format!("ec20_{index}"),
+                            sensor_type: "modem".to_string(),
+                            label: format!("EC20 模组温度 {}", index + 1),
+                            temperature,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     sensors.sort_by(|a, b| a.zone.cmp(&b.zone));
     sensors
 }
