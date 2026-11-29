@@ -4034,7 +4034,7 @@ pub fn spawn_system_stats_sampler(_dbus_conn: Arc<Connection>) {
 
 /// GET /api/stats
 pub async fn get_system_stats(State(_dbus_conn): State<Arc<Connection>>) -> impl IntoResponse {
-    match system_runtime().stats().await {
+    match system_runtime().system_stats().await {
         Ok(data) => (
             StatusCode::OK,
             Json(ApiResponse::success_with_message("Success", data)),

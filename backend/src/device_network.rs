@@ -1142,8 +1142,37 @@ fn iwinfo_device() -> Option<String> {
         .map(str::to_string)
 }
 
+fn uci_radio_exists() -> bool {
+    std::process::Command::new("uci")
+        .args(["get", "wireless.radio0.disabled"])
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+}
+
+fn uci_radio_enabled() -> bool {
+    std::process::Command::new("uci")
+        .args(["get", "wireless.radio0.disabled"])
+        .output()
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim() == "0")
+        .unwrap_or(false)
+}
+
 async fn iwinfo_status() -> Result<WlanStatusResponse, String> {
     let Some(device) = iwinfo_device() else {
+        // Radio present but administratively disabled (this deployment keeps
+        // Wi-Fi off and uses the cable): show the device instead of "not
+        // managed by NetworkManager".
+        if uci_radio_exists() {
+            return Ok(WlanStatusResponse {
+                available: true,
+                enabled: uci_radio_enabled(),
+                hardware_enabled: true,
+                interface_name: Some("radio0".to_string()),
+                ..WlanStatusResponse::default()
+            });
+        }
         return Ok(WlanStatusResponse::default());
     };
     let output = std::process::Command::new("iwinfo")
@@ -1227,6 +1256,28 @@ async fn iwinfo_scan() -> Result<WlanScanResponse, String> {
 }
 
 pub async fn wlan_set_enabled(req: WlanEnabledRequest) -> Result<WlanStatusResponse, String> {
+    if run_nmcli(&["general", "status"]).await.is_err() {
+        let value = if req.enabled { "0" } else { "1" };
+        for args in [
+            vec!["set", "wireless.radio0.disabled", value],
+            vec!["commit", "wireless"],
+        ] {
+            let out = std::process::Command::new("uci")
+                .args(&args)
+                .output()
+                .map_err(|e| format!("uci {:?}: {e}", args))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "uci {:?} failed: {}",
+                    args,
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+        }
+        let _ = std::process::Command::new("wifi").arg("reload").output();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        return iwinfo_status().await;
+    }
     run_nmcli(&["radio", "wifi", if req.enabled { "on" } else { "off" }]).await?;
     wlan_status().await
 }
