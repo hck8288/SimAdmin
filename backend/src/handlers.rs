@@ -3826,6 +3826,146 @@ fn volte_control_response() -> crate::models::VolteControlResponse {
     }
 }
 
+const BRIDGE_CONFIG_PATH: &str = "/etc/gsm-sip-bridge/config.toml";
+
+fn read_bridge_config() -> Option<toml::Value> {
+    let text = std::fs::read_to_string(BRIDGE_CONFIG_PATH).ok()?;
+    text.parse::<toml::Value>().ok()
+}
+
+fn bridge_str(config: &toml::Value, table: &str, key: &str) -> Option<String> {
+    config
+        .get(table)?
+        .get(key)?
+        .as_str()
+        .map(str::to_string)
+}
+
+fn bridge_u16(config: &toml::Value, table: &str, key: &str) -> Option<u16> {
+    config.get(table)?.get(key)?.as_integer().and_then(|v| u16::try_from(v).ok())
+}
+
+pub async fn get_pbx_config_handler() -> impl IntoResponse {
+    let Some(config) = read_bridge_config() else {
+        return (
+            StatusCode::OK,
+            Json(ApiResponse::<crate::models::PbxConfigResponse>::error(
+                "cannot read /etc/gsm-sip-bridge/config.toml",
+            )),
+        );
+    };
+    let registrar_enabled = config
+        .get("sip_server")
+        .and_then(|t| t.get("enabled"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(false);
+    let server = bridge_str(&config, "sip", "server").unwrap_or_default();
+    let username = bridge_str(&config, "sip", "username").unwrap_or_default();
+    let response = crate::models::PbxConfigResponse {
+        mode: if registrar_enabled { "registrar" } else { "pbx" }.to_string(),
+        server,
+        port: bridge_u16(&config, "sip", "port").unwrap_or(5060),
+        username,
+        password_configured: bridge_str(&config, "sip", "password")
+            .map(|p| !p.is_empty())
+            .unwrap_or(false),
+        transport: bridge_str(&config, "sip", "transport").unwrap_or_else(|| "udp".to_string()),
+        local_port: bridge_u16(&config, "sip", "local_port").unwrap_or(5060),
+        registrar_enabled,
+        ring_aor: bridge_str(&config, "sip_server", "ring_aor").unwrap_or_default(),
+    };
+    (
+        StatusCode::OK,
+        Json(ApiResponse::success_with_message("Success", response)),
+    )
+}
+
+pub async fn set_pbx_config_handler(
+    Json(payload): Json<crate::models::PbxConfigRequest>,
+) -> impl IntoResponse {
+    let Some(mut config) = read_bridge_config() else {
+        return (
+            StatusCode::OK,
+            Json(ApiResponse::<crate::models::PbxConfigResponse>::error(
+                "cannot read /etc/gsm-sip-bridge/config.toml",
+            )),
+        );
+    };
+    let pbx_mode = payload.mode == "pbx";
+    if let Some(sip) = config.get_mut("sip").and_then(toml::Value::as_table_mut) {
+        if pbx_mode {
+            sip.insert("server".to_string(), toml::Value::String(payload.server.clone()));
+            sip.insert(
+                "port".to_string(),
+                toml::Value::Integer(i64::from(payload.port.max(1))),
+            );
+            sip.insert(
+                "username".to_string(),
+                toml::Value::String(payload.username.clone()),
+            );
+            if !payload.password.is_empty() {
+                sip.insert(
+                    "password".to_string(),
+                    toml::Value::String(payload.password.clone()),
+                );
+            }
+            sip.insert(
+                "transport".to_string(),
+                toml::Value::String(if payload.transport.is_empty() {
+                    "udp".to_string()
+                } else {
+                    payload.transport.clone()
+                }),
+            );
+        }
+    } else {
+        return (
+            StatusCode::OK,
+            Json(ApiResponse::<crate::models::PbxConfigResponse>::error(
+                "config has no [sip] table",
+            )),
+        );
+    }
+    if let Some(server) = config.get_mut("sip_server").and_then(toml::Value::as_table_mut) {
+        server.insert("enabled".to_string(), toml::Value::Boolean(!pbx_mode));
+        if !payload.ring_aor.is_empty() {
+            server.insert(
+                "ring_aor".to_string(),
+                toml::Value::String(payload.ring_aor.clone()),
+            );
+        }
+    }
+    let rendered = match toml::to_string_pretty(&config) {
+        Ok(text) => text,
+        Err(e) => {
+            return (
+                StatusCode::OK,
+                Json(ApiResponse::<crate::models::PbxConfigResponse>::error(format!(
+                    "cannot serialize config: {e}"
+                ))),
+            )
+        }
+    };
+    if let Err(e) = std::fs::write(BRIDGE_CONFIG_PATH, rendered) {
+        return (
+            StatusCode::OK,
+            Json(ApiResponse::<crate::models::PbxConfigResponse>::error(format!(
+                "cannot write config: {e}"
+            ))),
+        );
+    }
+    let _ = std::process::Command::new("/etc/init.d/gsm-voice")
+        .arg("restart")
+        .spawn();
+    (
+        StatusCode::OK,
+        Json(ApiResponse::success_with_message(
+            "PBX settings saved; gsm-voice is restarting",
+            crate::models::PbxConfigResponse::default(),
+        )),
+    )
+}
+
 pub async fn get_volte_control_handler() -> impl IntoResponse {
     (
         StatusCode::OK,

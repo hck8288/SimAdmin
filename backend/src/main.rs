@@ -843,6 +843,12 @@ async fn main() -> Result<()> {
         )
         // ========== 系统接口 ==========
         .route(
+            "/api/pbx/config",
+            get(get_pbx_config_handler)
+                .post(set_pbx_config_handler)
+                .options(options_handler),
+        )
+        .route(
             "/api/volte/control",
             get(get_volte_control_handler).options(options_handler),
         )

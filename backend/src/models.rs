@@ -762,6 +762,38 @@ pub struct VolteControlResponse {
     pub platform_supported: bool,
 }
 
+#[derive(Debug, Serialize, Default)]
+pub struct PbxConfigResponse {
+    pub mode: String,
+    pub server: String,
+    pub port: u16,
+    pub username: String,
+    pub password_configured: bool,
+    pub transport: String,
+    pub local_port: u16,
+    pub registrar_enabled: bool,
+    pub ring_aor: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PbxConfigRequest {
+    /// "registrar" (embedded SIP registrar) or "pbx" (register out to an
+    /// external PBX/softswitch).
+    pub mode: String,
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub ring_aor: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct VolteToggleRequest {
     #[serde(default)]
