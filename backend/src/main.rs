@@ -842,6 +842,26 @@ async fn main() -> Result<()> {
             post(clear_sms_handler).options(options_handler),
         )
         // ========== 系统接口 ==========
+        .route(
+            "/api/volte/control",
+            get(get_volte_control_handler).options(options_handler),
+        )
+        .route(
+            "/api/volte/feature",
+            post(set_volte_feature_handler).options(options_handler),
+        )
+        .route(
+            "/api/volte/connection",
+            post(set_volte_feature_handler).options(options_handler),
+        )
+        .route(
+            "/api/volte/sms",
+            post(set_volte_feature_handler).options(options_handler),
+        )
+        .route(
+            "/api/volte/reconnect",
+            post(reconnect_volte_handler).options(options_handler),
+        )
         .route("/api/stats", get(get_system_stats).options(options_handler))
         .route("/api/stats/cpu", get(get_cpu_info).options(options_handler))
         .route(

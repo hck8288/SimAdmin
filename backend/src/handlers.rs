@@ -3748,6 +3748,110 @@ pub async fn set_call_forwarding_handler(
     )
 }
 
+/// Reads gsm-voice's live status (it queries the running bridge's status
+/// port, not the modem) and maps it onto the VoLTE page's contract.
+fn volte_runtime_status() -> crate::models::VolteRuntimeStatus {
+    use crate::models::VolteRuntimeStatus;
+    let mut status = VolteRuntimeStatus {
+        phase: "running".to_string(),
+        enabled: true,
+        registration_mode: Some("LTE · host-side IMS".to_string()),
+        interface: Some("usb0".to_string()),
+        family: Some("IPv6".to_string()),
+        ..VolteRuntimeStatus::default()
+    };
+
+    let output = std::process::Command::new("/usr/bin/gsm-voice")
+        .args([
+            "--config",
+            "/etc/gsm-sip-bridge/config.toml",
+            "volte-status",
+        ])
+        .output();
+
+    if let Ok(output) = output {
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(value) = line.strip_prefix("state: ") {
+                status.registered = value.eq_ignore_ascii_case("Registered");
+                status.stage = Some(value.to_ascii_lowercase());
+            } else if let Some(value) = line.strip_prefix("registered_at: ") {
+                if let Ok(epoch) = value.trim().parse::<i64>() {
+                    if let Some(dt) = chrono::DateTime::from_timestamp(epoch, 0) {
+                        status.registered_at = Some(dt.to_rfc3339());
+                    }
+                }
+            } else if let Some(value) = line.strip_prefix("pcscf: ") {
+                status.pcscf = value.split_whitespace().next().map(str::to_string);
+            } else if let Some(value) = line.strip_prefix("last_failure: ") {
+                if value.trim() != "none" {
+                    status.last_error = Some(value.to_string());
+                }
+            }
+        }
+        if !status.registered {
+            status.last_error = status
+                .last_error
+                .or_else(|| Some("IMS 注册中/失败，请查看 gsm-voice 日志".to_string()));
+        }
+    } else {
+        status.last_error = Some("无法运行 gsm-voice volte-status".to_string());
+    }
+
+    if let Ok(output) = std::process::Command::new("/sbin/ip")
+        .args(["-6", "-o", "addr", "show", "usb0"])
+        .output()
+    {
+        let text = String::from_utf8_lossy(&output.stdout);
+        if let Some(addr) = text.split_whitespace().find(|token| {
+            token.contains(':') && !token.starts_with("inet6") && !token.contains('/')
+        }) {
+            status.local_ip = Some(addr.to_string());
+        }
+    }
+
+    status
+}
+
+fn volte_control_response() -> crate::models::VolteControlResponse {
+    crate::models::VolteControlResponse {
+        config: crate::models::VolteConfig {
+            feature_enabled: true,
+            connection_enabled: true,
+            sms_enabled: true,
+        },
+        runtime: volte_runtime_status(),
+        platform_supported: true,
+    }
+}
+
+pub async fn get_volte_control_handler() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(ApiResponse::success_with_message("Success", volte_control_response())),
+    )
+}
+
+pub async fn set_volte_feature_handler(
+    Json(_payload): Json<crate::models::VolteToggleRequest>,
+) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(ApiResponse::success_with_message("Success", volte_control_response())),
+    )
+}
+
+pub async fn reconnect_volte_handler() -> impl IntoResponse {
+    let _ = std::process::Command::new("/etc/init.d/gsm-voice")
+        .arg("restart")
+        .spawn();
+    (
+        StatusCode::OK,
+        Json(ApiResponse::success_with_message("Success", volte_control_response())),
+    )
+}
+
 pub async fn get_ims_status_handler() -> impl IntoResponse {
     (
         StatusCode::OK,

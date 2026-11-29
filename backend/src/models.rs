@@ -719,6 +719,55 @@ pub struct VoicemailStatusResponse {
     pub mailbox_number: String,
 }
 
+#[derive(Debug, Serialize, Default)]
+pub struct VolteConfig {
+    pub feature_enabled: bool,
+    pub connection_enabled: bool,
+    pub sms_enabled: bool,
+}
+
+#[derive(Debug, Serialize, Default)]
+pub struct VolteRuntimeStatus {
+    pub phase: String,
+    pub stage: Option<String>,
+    pub enabled: bool,
+    pub registered: bool,
+    pub registration_mode: Option<String>,
+    pub interface: Option<String>,
+    pub family: Option<String>,
+    pub local_ip: Option<String>,
+    pub pcscf: Option<String>,
+    pub session_started_at: Option<String>,
+    pub registered_at: Option<String>,
+    pub last_rx_at: Option<String>,
+    pub last_tx_at: Option<String>,
+    pub last_error: Option<String>,
+    pub last_failure_at: Option<String>,
+    pub next_retry_at: Option<String>,
+    pub retry_after_secs: Option<u64>,
+    pub registration_degraded_reason: Option<String>,
+    pub sent_count: u64,
+    pub received_count: u64,
+    pub duplicate_count: u64,
+    pub reconnect_count: u64,
+    pub failure_count: u64,
+    pub data_path_mode: Option<String>,
+    pub data_path_degraded_reason: Option<String>,
+}
+
+#[derive(Debug, Serialize, Default)]
+pub struct VolteControlResponse {
+    pub config: VolteConfig,
+    pub runtime: VolteRuntimeStatus,
+    pub platform_supported: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VolteToggleRequest {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SendSmsRequest {
     pub phone_number: String,
