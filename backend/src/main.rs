@@ -806,6 +806,10 @@ async fn main() -> Result<()> {
         )
         // ========== 短信功能接口 ==========
         .route(
+            "/api/sms/ingest",
+            post(ingest_sms_handler).options(options_handler),
+        )
+        .route(
             "/api/sms/send",
             post(send_sms_handler).options(options_handler),
         )

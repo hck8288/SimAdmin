@@ -726,6 +726,14 @@ pub struct SendSmsRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct IngestSmsRequest {
+    pub phone_number: String,
+    pub content: String,
+    #[serde(default)]
+    pub timestamp: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct SmsListRequest {
     #[serde(default = "default_page_size")]
     pub limit: i64,

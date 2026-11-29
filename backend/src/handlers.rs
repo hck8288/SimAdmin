@@ -3115,6 +3115,47 @@ fn schedule_sms_db_maintenance(app: &AppState, deleted: usize) {
 }
 
 /// POST /api/sms/send
+/// Records an SMS received over IMS by the VoLTE bridge. The bridge owns the
+/// IMS leg (ModemManager cannot see those messages), so it POSTs them here to
+/// keep one inbox in the SimAdmin UI.
+pub async fn ingest_sms_handler(
+    State(db): State<Arc<Database>>,
+    Json(payload): Json<crate::models::IngestSmsRequest>,
+) -> impl IntoResponse {
+    let result = match payload.timestamp.as_deref() {
+        Some(ts) => db.insert_sms_at(
+            "incoming",
+            &payload.phone_number,
+            &payload.content,
+            ts,
+            "received",
+            None,
+        ),
+        None => db.insert_sms(
+            "incoming",
+            &payload.phone_number,
+            &payload.content,
+            "received",
+            None,
+        ),
+    };
+    match result {
+        Ok(id) => (
+            StatusCode::OK,
+            Json(ApiResponse::success_with_message(
+                "SMS ingested",
+                json!({ "id": id }),
+            )),
+        ),
+        Err(e) => (
+            StatusCode::OK,
+            Json(ApiResponse::<serde_json::Value>::error(format!(
+                "Failed to ingest SMS: {e}"
+            ))),
+        ),
+    }
+}
+
 pub async fn send_sms_handler(
     State(conn): State<Arc<Connection>>,
     State(db): State<Arc<Database>>,
