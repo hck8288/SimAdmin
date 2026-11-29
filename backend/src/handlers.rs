@@ -3828,125 +3828,152 @@ fn volte_control_response() -> crate::models::VolteControlResponse {
 
 const BRIDGE_CONFIG_PATH: &str = "/etc/gsm-sip-bridge/config.toml";
 
-fn read_bridge_config() -> Option<toml::Value> {
-    let text = std::fs::read_to_string(BRIDGE_CONFIG_PATH).ok()?;
-    text.parse::<toml::Value>().ok()
+fn read_bridge_lines() -> Option<Vec<String>> {
+    std::fs::read_to_string(BRIDGE_CONFIG_PATH)
+        .ok()
+        .map(|text| text.lines().map(str::to_string).collect())
 }
 
-fn bridge_str(config: &toml::Value, table: &str, key: &str) -> Option<String> {
-    config
-        .get(table)?
-        .get(key)?
-        .as_str()
-        .map(str::to_string)
+fn section_value(lines: &[String], section: &str, key: &str) -> Option<String> {
+    let mut active = false;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            active = trimmed == section;
+            continue;
+        }
+        if !active {
+            continue;
+        }
+        if let Some((name, value)) = trimmed.split_once('=') {
+            if name.trim() == key {
+                return Some(value.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    None
 }
 
-fn bridge_u16(config: &toml::Value, table: &str, key: &str) -> Option<u16> {
-    config.get(table)?.get(key)?.as_integer().and_then(|v| u16::try_from(v).ok())
+/// Replaces (or inserts, at the end of the section) `key = value` in `section`.
+fn section_set(lines: &mut Vec<String>, section: &str, key: &str, value: &str) {
+    let mut active = false;
+    let mut insert_at = None;
+    let replacement = format!("{key} = {value}");
+    let mut i = 0;
+    while i < lines.len() {
+        let trimmed = lines[i].trim().to_string();
+        if trimmed.starts_with('[') {
+            if active && insert_at.is_none() {
+                insert_at = Some(i);
+            }
+            active = trimmed == section;
+            if active {
+                insert_at = None;
+            }
+        } else if active {
+            if let Some((name, _)) = trimmed.split_once('=') {
+                if name.trim() == key {
+                    lines[i] = replacement;
+                    return;
+                }
+            }
+        }
+        i += 1;
+    }
+    if active {
+        insert_at = Some(lines.len());
+    }
+    if let Some(at) = insert_at {
+        lines.insert(at, replacement);
+    } else {
+        lines.push(section.to_string());
+        lines.push(replacement);
+    }
+}
+
+fn pbx_config_response() -> Result<crate::models::PbxConfigResponse, String> {
+    let lines = read_bridge_lines().ok_or_else(|| format!("cannot read {BRIDGE_CONFIG_PATH}"))?;
+    let registrar_enabled = section_value(&lines, "[sip_server]", "enabled")
+        .map(|v| v == "true")
+        .unwrap_or(false);
+    Ok(crate::models::PbxConfigResponse {
+        mode: if registrar_enabled { "registrar" } else { "pbx" }.to_string(),
+        server: section_value(&lines, "[sip]", "server").unwrap_or_default(),
+        port: section_value(&lines, "[sip]", "port")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5060),
+        username: section_value(&lines, "[sip]", "username").unwrap_or_default(),
+        password_configured: section_value(&lines, "[sip]", "password")
+            .map(|p| !p.is_empty())
+            .unwrap_or(false),
+        transport: section_value(&lines, "[sip]", "transport").unwrap_or_else(|| "udp".to_string()),
+        local_port: section_value(&lines, "[sip]", "local_port")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5062),
+        registrar_enabled,
+        ring_aor: section_value(&lines, "[sip_server]", "ring_aor").unwrap_or_default(),
+    })
 }
 
 pub async fn get_pbx_config_handler() -> impl IntoResponse {
-    let Some(config) = read_bridge_config() else {
-        return (
+    match pbx_config_response() {
+        Ok(response) => (
             StatusCode::OK,
-            Json(ApiResponse::<crate::models::PbxConfigResponse>::error(
-                "cannot read /etc/gsm-sip-bridge/config.toml",
-            )),
-        );
-    };
-    let registrar_enabled = config
-        .get("sip_server")
-        .and_then(|t| t.get("enabled"))
-        .and_then(toml::Value::as_bool)
-        .unwrap_or(false);
-    let server = bridge_str(&config, "sip", "server").unwrap_or_default();
-    let username = bridge_str(&config, "sip", "username").unwrap_or_default();
-    let response = crate::models::PbxConfigResponse {
-        mode: if registrar_enabled { "registrar" } else { "pbx" }.to_string(),
-        server,
-        port: bridge_u16(&config, "sip", "port").unwrap_or(5060),
-        username,
-        password_configured: bridge_str(&config, "sip", "password")
-            .map(|p| !p.is_empty())
-            .unwrap_or(false),
-        transport: bridge_str(&config, "sip", "transport").unwrap_or_else(|| "udp".to_string()),
-        local_port: bridge_u16(&config, "sip", "local_port").unwrap_or(5060),
-        registrar_enabled,
-        ring_aor: bridge_str(&config, "sip_server", "ring_aor").unwrap_or_default(),
-    };
-    (
-        StatusCode::OK,
-        Json(ApiResponse::success_with_message("Success", response)),
-    )
+            Json(ApiResponse::success_with_message("Success", response)),
+        ),
+        Err(message) => (
+            StatusCode::OK,
+            Json(ApiResponse::<crate::models::PbxConfigResponse>::error(message)),
+        ),
+    }
 }
 
 pub async fn set_pbx_config_handler(
     Json(payload): Json<crate::models::PbxConfigRequest>,
 ) -> impl IntoResponse {
-    let Some(mut config) = read_bridge_config() else {
+    let Some(mut lines) = read_bridge_lines() else {
         return (
             StatusCode::OK,
-            Json(ApiResponse::<crate::models::PbxConfigResponse>::error(
-                "cannot read /etc/gsm-sip-bridge/config.toml",
-            )),
+            Json(ApiResponse::<crate::models::PbxConfigResponse>::error(format!(
+                "cannot read {BRIDGE_CONFIG_PATH}"
+            ))),
         );
     };
     let pbx_mode = payload.mode == "pbx";
-    if let Some(sip) = config.get_mut("sip").and_then(toml::Value::as_table_mut) {
-        if pbx_mode {
-            sip.insert("server".to_string(), toml::Value::String(payload.server.clone()));
-            sip.insert(
-                "port".to_string(),
-                toml::Value::Integer(i64::from(payload.port.max(1))),
-            );
-            sip.insert(
-                "username".to_string(),
-                toml::Value::String(payload.username.clone()),
-            );
-            if !payload.password.is_empty() {
-                sip.insert(
-                    "password".to_string(),
-                    toml::Value::String(payload.password.clone()),
-                );
-            }
-            sip.insert(
-                "transport".to_string(),
-                toml::Value::String(if payload.transport.is_empty() {
-                    "udp".to_string()
-                } else {
-                    payload.transport.clone()
-                }),
+    if pbx_mode {
+        section_set(&mut lines, "[sip]", "server", &format!("\"{}\"", payload.server));
+        section_set(&mut lines, "[sip]", "port", &payload.port.max(1).to_string());
+        section_set(&mut lines, "[sip]", "username", &format!("\"{}\"", payload.username));
+        if !payload.password.is_empty() {
+            section_set(
+                &mut lines,
+                "[sip]",
+                "password",
+                &format!("\"{}\"", payload.password),
             );
         }
-    } else {
-        return (
-            StatusCode::OK,
-            Json(ApiResponse::<crate::models::PbxConfigResponse>::error(
-                "config has no [sip] table",
-            )),
+        let transport = if payload.transport.is_empty() {
+            "udp"
+        } else {
+            payload.transport.as_str()
+        };
+        section_set(&mut lines, "[sip]", "transport", &format!("\"{transport}\""));
+    }
+    section_set(
+        &mut lines,
+        "[sip_server]",
+        "enabled",
+        if pbx_mode { "false" } else { "true" },
+    );
+    if !payload.ring_aor.is_empty() {
+        section_set(
+            &mut lines,
+            "[sip_server]",
+            "ring_aor",
+            &format!("\"{}\"", payload.ring_aor),
         );
     }
-    if let Some(server) = config.get_mut("sip_server").and_then(toml::Value::as_table_mut) {
-        server.insert("enabled".to_string(), toml::Value::Boolean(!pbx_mode));
-        if !payload.ring_aor.is_empty() {
-            server.insert(
-                "ring_aor".to_string(),
-                toml::Value::String(payload.ring_aor.clone()),
-            );
-        }
-    }
-    let rendered = match toml::to_string_pretty(&config) {
-        Ok(text) => text,
-        Err(e) => {
-            return (
-                StatusCode::OK,
-                Json(ApiResponse::<crate::models::PbxConfigResponse>::error(format!(
-                    "cannot serialize config: {e}"
-                ))),
-            )
-        }
-    };
-    if let Err(e) = std::fs::write(BRIDGE_CONFIG_PATH, rendered) {
+    if let Err(e) = std::fs::write(BRIDGE_CONFIG_PATH, lines.join("\n") + "\n") {
         return (
             StatusCode::OK,
             Json(ApiResponse::<crate::models::PbxConfigResponse>::error(format!(
